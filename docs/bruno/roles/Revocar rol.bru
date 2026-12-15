@@ -1,0 +1,25 @@
+meta {
+  name: Revocar rol
+  type: http
+  seq: 4
+}
+
+delete {
+  url: {{baseUrl}}/users/{{targetUserId}}/roles/EDITOR
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{adminAccessToken}}
+}
+
+tests {
+  test("responde 204", function () {
+    expect(res.status).to.equal(204);
+  });
+}
+
+docs {
+  No permite quitar ADMINISTRATOR al ultimo administrador (409 last_administrator).
+}

@@ -1,0 +1,30 @@
+meta {
+  name: JWKS (clave publica de firma)
+  type: http
+  seq: 2
+}
+
+get {
+  url: {{rootUrl}}/.well-known/jwks.json
+  body: none
+  auth: none
+}
+
+tests {
+  test("publica una clave Ed25519 y nunca la privada", function () {
+    expect(res.status).to.equal(200);
+    expect(res.body.keys).to.be.an("array").with.length.greaterThan(0);
+
+    const key = res.body.keys[0];
+
+    expect(key.kty).to.equal("OKP");
+    expect(key.crv).to.equal("Ed25519");
+    expect(key.alg).to.equal("EdDSA");
+    expect(key.kid).to.be.a("string");
+    expect(key).to.not.have.property("d");
+  });
+}
+
+docs {
+  Lo consumen otros servicios para verificar los access tokens sin compartir secretos.
+}

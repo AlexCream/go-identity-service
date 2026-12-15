@@ -1,0 +1,28 @@
+meta {
+  name: Reenviar invitacion (cuenta ya activada)
+  type: http
+  seq: 3
+}
+
+post {
+  url: {{baseUrl}}/admin/users/{{internalUserId}}/invitation
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{adminAccessToken}}
+}
+
+tests {
+  test("una cuenta ya activada responde 409 invitation_not_needed", function () {
+    expect(res.status).to.equal(409);
+    expect(res.body.error.code).to.equal("invitation_not_needed");
+  });
+}
+
+docs {
+  Si la cuenta aun no definio su contrasena responde 202 y envia un enlace nuevo
+  (invalida el anterior). Para probarlo, ejecuta esta peticion justo despues de
+  "Crear cuenta interna".
+}

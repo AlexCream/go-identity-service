@@ -1,0 +1,30 @@
+meta {
+  name: Aprobar de nuevo una solicitud resuelta (409)
+  type: http
+  seq: 7
+}
+
+post {
+  url: {{baseUrl}}/role-requests/{{roleRequestId}}/approve
+  body: json
+  auth: bearer
+}
+
+headers {
+  Content-Type: application/json
+}
+
+auth:bearer {
+  token: {{adminAccessToken}}
+}
+
+body:json {
+  {}
+}
+
+tests {
+  test("409 role_request_already_resolved", function () {
+    expect(res.status).to.equal(409);
+    expect(res.body.error.code).to.equal("role_request_already_resolved");
+  });
+}

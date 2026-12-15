@@ -1,0 +1,6 @@
+Hola {{.Name}},
+
+El correo de tu cuenta de TurismoApp cambió a {{.NewEmail}}. A partir de
+ahora usarás esa dirección para iniciar sesión.
+
+Si no hiciste este cambio, contacta a soporte de inmediato.

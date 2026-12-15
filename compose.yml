@@ -1,0 +1,71 @@
+# Levanta UNICAMENTE el contenedor del servicio de identidad.
+#
+# Puerto: el rango de TurismoApp es 50300-50400; identidad usa el 50310 (PORT), el mismo
+# dentro del contenedor y en la maquina. Nginx NO forma parte del proyecto: lo configura el
+# administrador del servidor y apunta a 127.0.0.1:50310 (guia "Despliegue_y_Nginx" en la boveda).
+#
+# PostgreSQL, Redis y el servidor de correo NO estan aqui: se levantan por separado
+# (en desarrollo, con el repositorio infra) y el servicio los encuentra por las
+# variables de entorno de su .env (DATABASE_URL, REDIS_ADDR, SMTP_HOST...).
+#
+# Preparacion (una sola vez):
+#   cp .env.example .env                              # y completa los valores
+#   docker run --rm turismoapp-identity:local /genkey > secrets/jwt-private.pem   # ver la nota Identidad_Despliegue de la boveda de Obsidian
+#   docker network create turismoapp-network        # solo si no existe (la crea el repo de infraestructura)
+#
+# Uso:
+#   docker compose up -d --build
+#   docker compose run --rm identity /migrate up      # primera vez y en cada actualizacion
+#   docker compose logs -f identity
+
+name: turismoapp-identity
+
+services:
+  identity:
+    build: .
+    image: turismoapp-identity:local
+    container_name: turismoapp-identity
+    restart: unless-stopped
+
+    # Toda la configuracion sale de este archivo (ver .env.example, cada variable esta
+    # descrita alli). Nada de esto se incluye en la imagen.
+    env_file: .env
+
+    environment:
+      # Puerto en el que escucha el servicio (el mismo que se publica abajo).
+      PORT: "${PORT:-50310}"
+
+    ports:
+      # Por defecto solo escucha en 127.0.0.1: el acceso externo lo da el nginx del servidor.
+      # Para probar con otros equipos del laboratorio sin nginx, BIND_ADDRESS=0.0.0.0 en el .env.
+      - "${BIND_ADDRESS:-127.0.0.1}:${PORT:-50310}:${PORT:-50310}"
+
+    volumes:
+      # Clave privada con la que se firman los tokens (solo lectura). Se genera con
+      # /genkey y no se versiona. La ruta dentro del contenedor es la de
+      # JWT_PRIVATE_KEY_FILE en el .env.
+      - ./secrets/jwt-private.pem:/run/secrets/jwt-private.pem:ro
+
+    # Permite usar "host.docker.internal" para llegar a servicios de tu maquina
+    # (necesario en Linux; en Docker Desktop ya existe).
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+    # Endurecimiento: sistema de archivos de solo lectura, sin privilegios extra.
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+    # El HEALTHCHECK esta definido en el Dockerfile (/healthcheck contra /health).
+
+    networks:
+      - turismoapp-network
+
+networks:
+  # Red compartida con PostgreSQL y Redis. Es "externa": la crea quien levanta esas
+  # piezas (infra o `docker network create turismoapp-network`).
+  turismoapp-network:
+    external: true
+    name: turismoapp-network

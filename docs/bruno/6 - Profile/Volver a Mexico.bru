@@ -1,0 +1,33 @@
+meta {
+  name: Volver a Mexico con su estado
+  type: http
+  seq: 4
+}
+
+patch {
+  url: {{baseUrl}}/users/me
+  body: json
+  auth: bearer
+}
+
+headers {
+  Content-Type: application/json
+}
+
+auth:bearer {
+  token: {{accessToken}}
+}
+
+body:json {
+  {
+    "country_code": "MX",
+    "residence_state_code": "MX-BCS"
+  }
+}
+
+tests {
+  test("responde 200 con el estado", function () {
+    expect(res.status).to.equal(200);
+    expect(res.body.residence_state_code).to.equal("MX-BCS");
+  });
+}

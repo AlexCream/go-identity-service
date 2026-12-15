@@ -1,0 +1,7 @@
+Hola {{.Name}},
+
+Se solicitó cambiar el correo de tu cuenta de TurismoApp a {{.NewEmail}}.
+El cambio solo se aplicará si se confirma desde esa dirección.
+
+Si no fuiste tú, inicia sesión, cancela la solicitud desde la configuración
+de tu cuenta y cambia tu contraseña.

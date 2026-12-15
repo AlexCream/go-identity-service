@@ -1,0 +1,8 @@
+Hola {{.Name}},
+
+Tu solicitud para obtener el rol de {{.RoleLabel}} en TurismoApp no fue aprobada.
+{{if .Reason}}
+Motivo: {{.Reason}}
+{{end}}
+Si crees que se trata de un error, puedes volver a enviar tu solicitud o
+contactar a soporte.

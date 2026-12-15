@@ -1,0 +1,40 @@
+meta {
+  name: Personal - iniciar sesion del solicitante
+  type: http
+  seq: 2
+}
+
+post {
+  url: {{baseUrl}}/auth/login
+  body: json
+  auth: none
+}
+
+headers {
+  Content-Type: application/json
+}
+
+body:json {
+  {
+    "email": "{{ownerEmail}}",
+    "password": "Propietario123!"
+  }
+}
+
+script:post-response {
+  if (res.status === 200) {
+    bru.setVar("ownerToken", res.body.access_token);
+  }
+}
+
+tests {
+  test("responde 200 con el token de acceso", function () {
+    expect(res.status).to.equal(200);
+    expect(res.body.user.id).to.equal(bru.getVar("ownerUserId"));
+    expect(res.body.access_token).to.be.a("string");
+  });
+}
+
+docs {
+  Define {{ownerToken}}, que usan las peticiones del propio solicitante.
+}

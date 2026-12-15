@@ -1,0 +1,46 @@
+meta {
+  name: Solicitar el rol de propietario
+  type: http
+  seq: 3
+}
+
+post {
+  url: {{baseUrl}}/users/me/role-requests
+  body: json
+  auth: bearer
+}
+
+headers {
+  Content-Type: application/json
+}
+
+auth:bearer {
+  token: {{ownerToken}}
+}
+
+body:json {
+  {
+    "note": "Hotel La Paz"
+  }
+}
+
+script:post-response {
+  if (res.status === 201) {
+    bru.setVar("roleRequestId", res.body.id);
+  }
+}
+
+tests {
+  test("responde 201 con la solicitud pendiente", function () {
+    expect(res.status).to.equal(201);
+    expect(res.body.role).to.equal("PROPIETARY");
+    expect(res.body.status).to.equal("PENDING");
+    expect(res.body.note).to.equal("Hotel La Paz");
+    expect(res.body.resolved_at).to.equal(null);
+  });
+}
+
+docs {
+  Todos los campos del cuerpo son opcionales (role vale PROPIETARY por defecto). Se limita a
+  5 solicitudes por hora por usuario.
+}

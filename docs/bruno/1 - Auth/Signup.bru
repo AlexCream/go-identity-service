@@ -1,0 +1,52 @@
+meta {
+  name: Signup
+  type: http
+  seq: 1
+}
+
+post {
+  url: {{baseUrl}}/auth/signup
+  body: json
+  auth: none
+}
+
+headers {
+  Content-Type: application/json
+}
+
+body:json {
+  {
+    "name": "Usuario Bruno",
+    "username": "bruno_{{suffix}}",
+    "email": "{{email}}",
+    "password": "{{password}}",
+    "country_code": "MX",
+    "residence_state_code": "MX-BCS",
+    "preferred_language": "es-MX",
+    "age_declaration": "ADULT",
+    "accept_legal": true
+  }
+}
+
+script:pre-request {
+  // Datos unicos en cada ejecucion para poder repetir el signup.
+  const suffix = Date.now();
+
+  bru.setVar("suffix", suffix);
+  bru.setVar("email", `bruno_${suffix}@example.com`);
+  bru.setVar("password", "Password123!");
+}
+
+tests {
+  test("responde 201", function () {
+    expect(res.status).to.equal(201);
+  });
+
+  test("devuelve el usuario sin datos sensibles", function () {
+    expect(res.body.id).to.be.a("string");
+    expect(res.body.email).to.equal(bru.getVar("email"));
+    expect(res.body.age_declaration).to.equal("ADULT");
+    expect(res.body).to.not.have.property("password");
+    expect(res.body).to.not.have.property("password_hash");
+  });
+}

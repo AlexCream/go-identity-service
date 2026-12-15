@@ -1,0 +1,25 @@
+meta {
+  name: Asignar rol
+  type: http
+  seq: 3
+}
+
+put {
+  url: {{baseUrl}}/users/{{targetUserId}}/roles/EDITOR
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{adminAccessToken}}
+}
+
+tests {
+  test("responde 204 (idempotente)", function () {
+    expect(res.status).to.equal(204);
+  });
+}
+
+docs {
+  Roles disponibles: ADMINISTRATOR, EDITOR, PUBLISHER, SUPPORT, TOURIST.
+}

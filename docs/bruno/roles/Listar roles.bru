@@ -1,0 +1,29 @@
+meta {
+  name: Listar roles
+  type: http
+  seq: 1
+}
+
+get {
+  url: {{baseUrl}}/roles
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{adminAccessToken}}
+}
+
+tests {
+  test("responde 200 con la lista de roles", function () {
+    expect(res.status).to.equal(200);
+    expect(res.body).to.be.an("array");
+  });
+}
+
+docs {
+  Solo ADMINISTRATOR: una cuenta SUPPORT recibe 403.
+  Requiere {{adminAccessToken}}: haz login con un usuario ADMINISTRATOR y
+  copia su access_token a esa variable. El primer administrador se crea con:
+  go run ./cmd/grantrole -email correo@ejemplo.com -role ADMINISTRATOR
+}

@@ -1,0 +1,33 @@
+meta {
+  name: Refresh reutilizado desde otro dispositivo
+  type: http
+  seq: 6
+}
+
+post {
+  url: {{baseUrl}}/auth/refresh
+  body: json
+  auth: none
+}
+
+headers {
+  Content-Type: application/json
+  User-Agent: Otro-dispositivo/1.0
+}
+
+body:json {
+  {
+    "refresh_token": "{{previousRefreshToken}}"
+  }
+}
+
+tests {
+  // Un token ya rotado que llega desde otro navegador no es una renovacion perdida sino un
+  // token copiado: aun dentro del margen de gracia responde 401 y cierra todas las
+  // sesiones de la cuenta (DEF-028-05-01). Ejecutalo despues de "Refresh"; al terminar
+  // hay que iniciar sesion de nuevo.
+  test("responde 401 invalid_refresh_token", function () {
+    expect(res.status).to.equal(401);
+    expect(res.body.error.code).to.equal("invalid_refresh_token");
+  });
+}

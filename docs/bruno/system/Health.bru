@@ -1,0 +1,17 @@
+meta {
+  name: Health
+  type: http
+  seq: 1
+}
+
+get {
+  url: {{rootUrl}}/health
+  body: none
+  auth: none
+}
+
+tests {
+  test("API y base de datos responden", function () {
+    expect(res.status).to.equal(200);
+  });
+}

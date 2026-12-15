@@ -1,0 +1,36 @@
+meta {
+  name: Suspender la cuenta
+  type: http
+  seq: 6
+}
+
+patch {
+  url: {{baseUrl}}/admin/users/{{internalUserId}}/status
+  body: json
+  auth: bearer
+}
+
+headers {
+  Content-Type: application/json
+}
+
+auth:bearer {
+  token: {{adminAccessToken}}
+}
+
+body:json {
+  {
+    "status": "SUSPENDED"
+  }
+}
+
+tests {
+  test("responde 204", function () {
+    expect(res.status).to.equal(204);
+  });
+}
+
+docs {
+  No borra nada: cierra las sesiones de la cuenta y le quita los permisos de rol de
+  inmediato. Para volver a darle acceso, usa "Reactivar la cuenta".
+}

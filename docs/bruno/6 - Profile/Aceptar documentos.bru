@@ -1,0 +1,38 @@
+meta {
+  name: Aceptar documentos legales
+  type: http
+  seq: 8
+}
+
+post {
+  url: {{baseUrl}}/users/me/consents
+  body: json
+  auth: bearer
+}
+
+headers {
+  Content-Type: application/json
+}
+
+auth:bearer {
+  token: {{accessToken}}
+}
+
+body:json {
+  {
+    "types": ["TERMS", "PRIVACY_NOTICE"]
+  }
+}
+
+tests {
+  test("no queda nada pendiente", function () {
+    expect(res.status).to.equal(200);
+    expect(res.body.pending).to.equal(false);
+  });
+}
+
+docs {
+  Acepta la version vigente de los documentos indicados. Sin cuerpo (o sin "types")
+  acepta todos los pendientes. Queda como historial; aceptar algo ya aceptado no agrega
+  nada.
+}

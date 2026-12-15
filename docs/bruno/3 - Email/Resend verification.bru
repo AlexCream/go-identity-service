@@ -1,0 +1,21 @@
+meta {
+  name: Resend verification
+  type: http
+  seq: 5
+}
+
+post {
+  url: {{baseUrl}}/auth/verify-email/resend
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{accessToken}}
+}
+
+tests {
+  test("202 si estaba sin verificar, 409 si ya lo esta, 429 dentro del cooldown", function () {
+    expect([202, 409, 429]).to.include(res.status);
+  });
+}

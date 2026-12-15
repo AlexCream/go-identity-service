@@ -1,0 +1,26 @@
+.env
+.env.*
+
+!.env.example
+
+# Go
+bin/
+tmp/
+
+# IDE
+.vscode/
+.idea/
+
+# OS
+.DS_Store
+Thumbs.db
+# Claves de firma
+*.pem
+
+# Claves de firma y secretos locales
+# La carpeta existe en el repositorio (marcador vacio) pero su contenido nunca se versiona
+secrets/*
+!secrets/.gitkeep
+
+# Guia local de Claude Code (no se versiona)
+CLAUDE.md

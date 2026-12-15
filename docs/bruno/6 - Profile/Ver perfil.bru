@@ -1,0 +1,30 @@
+meta {
+  name: Ver perfil
+  type: http
+  seq: 1
+}
+
+get {
+  url: {{baseUrl}}/users/me
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{accessToken}}
+}
+
+tests {
+  test("devuelve el perfil completo", function () {
+    expect(res.status).to.equal(200);
+    expect(res.body).to.have.property("residence_state_code");
+    expect(res.body).to.have.property("preferred_language");
+    expect(res.body).to.have.property("birth_year");
+    expect(res.body.created_at).to.be.a("string");
+  });
+}
+
+docs {
+  Usa {{accessToken}} (Signup + Login). Si ejecutaste antes las carpetas de contrasena o
+  cambio de correo, el token vigente es el que dejaron esas peticiones.
+}

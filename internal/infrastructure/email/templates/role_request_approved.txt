@@ -1,0 +1,7 @@
+Hola {{.Name}},
+
+Tu solicitud para obtener el rol de {{.RoleLabel}} en TurismoApp fue aprobada.
+
+Tu cuenta lo reflejará al volver a iniciar sesión (o en unos minutos si ya
+tienes la sesión abierta). A partir de entonces podrás registrar y administrar
+tus negocios.

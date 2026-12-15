@@ -1,0 +1,10 @@
+Hola {{.Name}},
+
+Solicitaste usar esta dirección como el correo de tu cuenta de TurismoApp.
+Confírmalo abriendo este enlace:
+
+{{.Link}}
+
+El enlace caduca en {{.ExpiresIn}} y solo puede usarse una vez.
+
+Si no solicitaste este cambio, ignora este mensaje: tu cuenta no se modificará.

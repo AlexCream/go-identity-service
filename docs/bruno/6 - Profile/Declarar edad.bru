@@ -1,0 +1,39 @@
+meta {
+  name: Declarar mayoria de edad
+  type: http
+  seq: 6
+}
+
+patch {
+  url: {{baseUrl}}/users/me
+  body: json
+  auth: bearer
+}
+
+headers {
+  Content-Type: application/json
+}
+
+auth:bearer {
+  token: {{accessToken}}
+}
+
+body:json {
+  {
+    "age_declaration": "ADULT"
+  }
+}
+
+tests {
+  test("responde 200 con la declaracion", function () {
+    expect(res.status).to.equal(200);
+    expect(res.body.age_declaration).to.equal("ADULT");
+  });
+}
+
+docs {
+  La declaracion de edad no se verifica: se guarda con su fecha como constancia.
+  Solo avanza: sin declaracion a ADULT o MINOR (MINOR exige "guardian_consent": true),
+  o de MINOR a ADULT al cumplir 18. De ADULT a MINOR responde 400 invalid_input.
+  La declaracion no limita los roles: un menor tambien puede ser propietario.
+}

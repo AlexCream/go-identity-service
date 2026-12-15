@@ -1,0 +1,10 @@
+Hola {{.Name}},
+
+Se creó tu cuenta de {{.RoleLabel}} en TurismoApp. Para empezar, elige tu
+contraseña abriendo este enlace:
+
+{{.Link}}
+
+El enlace caduca en {{.ExpiresIn}} y solo puede usarse una vez.
+
+Si no esperabas este mensaje, ignóralo o avisa a quien administra la plataforma.

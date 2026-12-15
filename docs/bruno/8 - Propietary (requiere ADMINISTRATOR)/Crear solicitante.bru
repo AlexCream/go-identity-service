@@ -1,0 +1,56 @@
+meta {
+  name: Personal - crear la cuenta del solicitante
+  type: http
+  seq: 1
+}
+
+post {
+  url: {{baseUrl}}/auth/signup
+  body: json
+  auth: none
+}
+
+headers {
+  Content-Type: application/json
+}
+
+body:json {
+  {
+    "name": "Propietario Bruno",
+    "username": "propietario_{{ownerSuffix}}",
+    "email": "{{ownerEmail}}",
+    "password": "Propietario123!",
+    "country_code": "MX",
+    "residence_state_code": "MX-BCS",
+    "preferred_language": "es-MX",
+    "age_declaration": "ADULT",
+    "accept_legal": true
+  }
+}
+
+script:pre-request {
+  // Cuenta propia de esta carpeta, distinta de la de Signup.
+  const suffix = Date.now();
+
+  bru.setVar("ownerSuffix", suffix);
+  bru.setVar("ownerEmail", `propietario_${suffix}@example.com`);
+}
+
+script:post-response {
+  if (res.status === 201) {
+    bru.setVar("ownerUserId", res.body.id);
+  }
+}
+
+tests {
+  test("responde 201 con la cuenta nueva", function () {
+    expect(res.status).to.equal(201);
+    expect(res.body.id).to.be.a("string");
+    expect(res.body.email).to.equal(bru.getVar("ownerEmail"));
+  });
+}
+
+docs {
+  Define {{ownerEmail}} y {{ownerUserId}}. La cuenta nace como TOURIST y pide el rol
+  PROPIETARY en las peticiones siguientes.
+}

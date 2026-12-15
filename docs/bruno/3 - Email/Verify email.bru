@@ -1,0 +1,33 @@
+meta {
+  name: Verify email
+  type: http
+  seq: 5
+}
+
+post {
+  url: {{baseUrl}}/auth/verify-email
+  body: json
+  auth: none
+}
+
+headers {
+  Content-Type: application/json
+}
+
+body:json {
+  {
+    "token": "{{verificationToken}}"
+  }
+}
+
+tests {
+  test("responde 204", function () {
+    expect(res.status).to.equal(204);
+  });
+}
+
+docs {
+  Requiere {{verificationToken}}: el token del enlace del correo de verificacion (o del log del servicio
+  si SMTP_HOST esta vacio). Se pega a mano en esta variable.
+  Despues, GET /users/me devuelve email_verified: true.
+}

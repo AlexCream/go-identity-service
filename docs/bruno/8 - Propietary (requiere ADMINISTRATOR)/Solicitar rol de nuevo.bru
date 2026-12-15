@@ -1,0 +1,43 @@
+meta {
+  name: Personal - solicitar el rol otra vez (tras retirarlo)
+  type: http
+  seq: 12
+}
+
+post {
+  url: {{baseUrl}}/users/me/role-requests
+  body: json
+  auth: bearer
+}
+
+headers {
+  Content-Type: application/json
+}
+
+auth:bearer {
+  token: {{ownerToken}}
+}
+
+body:json {
+  {
+    "note": "Hotel La Paz"
+  }
+}
+
+script:post-response {
+  // Esta solicitud nueva es la que rechaza la peticion siguiente.
+  if (res.status === 201) {
+    bru.setVar("roleRequestId", res.body.id);
+  }
+}
+
+tests {
+  test("responde 201 con una solicitud pendiente nueva", function () {
+    expect(res.status).to.equal(201);
+    expect(res.body.status).to.equal("PENDING");
+  });
+}
+
+docs {
+  Con el rol retirado se puede volver a pedir. Deja una solicitud pendiente para probar el rechazo.
+}

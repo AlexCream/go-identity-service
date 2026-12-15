@@ -1,0 +1,56 @@
+meta {
+  name: Crear cuenta interna (invitacion)
+  type: http
+  seq: 1
+}
+
+post {
+  url: {{baseUrl}}/admin/users
+  body: json
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{adminAccessToken}}
+}
+
+headers {
+  Content-Type: application/json
+}
+
+body:json {
+  {
+    "name": "Elena Editora",
+    "username": "elena_{{internalSuffix}}",
+    "email": "{{internalEmail}}",
+    "role": "EDITOR"
+  }
+}
+
+script:pre-request {
+  const suffix = Date.now();
+
+  bru.setVar("internalSuffix", suffix);
+  bru.setVar("internalEmail", `elena_${suffix}@example.com`);
+}
+
+script:post-response {
+  if (res.status === 201) {
+    bru.setVar("internalUserId", res.body.id);
+  }
+}
+
+tests {
+  test("responde 201 con un unico rol y sin verificar", function () {
+    expect(res.status).to.equal(201);
+    expect(res.body.roles).to.deep.equal(["EDITOR"]);
+    expect(res.body.email_verified).to.equal(false);
+    expect(res.body.invitation_sent).to.equal(true);
+    expect(res.body.country_code).to.equal(null);
+  });
+}
+
+docs {
+  Requiere {{adminAccessToken}} (login de un ADMINISTRATOR). No se define contrasena:
+  la persona recibe una invitacion por correo (sin SMTP_HOST, el enlace sale en el log del servicio).
+}

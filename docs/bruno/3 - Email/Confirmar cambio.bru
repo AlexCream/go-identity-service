@@ -1,0 +1,39 @@
+meta {
+  name: Confirmar cambio de correo
+  type: http
+  seq: 3
+}
+
+post {
+  url: {{baseUrl}}/auth/confirm-email-change
+  body: json
+  auth: none
+}
+
+headers {
+  Content-Type: application/json
+}
+
+body:json {
+  {
+    "token": "{{emailChangeToken}}"
+  }
+}
+
+script:post-response {
+  // A partir de ahora el correo de la cuenta es el nuevo.
+  if (res.status === 204) {
+    bru.setVar("email", bru.getVar("newEmail"));
+  }
+}
+
+tests {
+  test("responde 204", function () {
+    expect(res.status).to.equal(204);
+  });
+}
+
+docs {
+  No requiere sesion (el enlace puede abrirse en otro dispositivo). El token es
+  de un solo uso y caduca a los 30 minutos. El correo nuevo queda verificado.
+}

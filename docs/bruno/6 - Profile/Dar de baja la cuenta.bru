@@ -1,0 +1,36 @@
+meta {
+  name: Dar de baja la cuenta (ultimo paso)
+  type: http
+  seq: 12
+}
+
+delete {
+  url: {{baseUrl}}/users/me
+  body: json
+  auth: bearer
+}
+
+headers {
+  Content-Type: application/json
+}
+
+auth:bearer {
+  token: {{accessToken}}
+}
+
+body:json {
+  {
+    "current_password": "{{password}}"
+  }
+}
+
+tests {
+  test("responde 204", function () {
+    expect(res.status).to.equal(204);
+  });
+}
+
+docs {
+  IRREVERSIBLE: anonimiza la cuenta de prueba, cierra sus sesiones y libera su correo.
+  Por eso es el ultimo paso: despues de ejecutarla, repite Signup para seguir probando.
+}

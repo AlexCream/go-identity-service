@@ -1,0 +1,30 @@
+meta {
+  name: Login de la cuenta interna
+  type: http
+  seq: 4
+}
+
+post {
+  url: {{baseUrl}}/auth/login
+  body: json
+  auth: none
+}
+
+headers {
+  Content-Type: application/json
+}
+
+body:json {
+  {
+    "email": "{{internalEmail}}",
+    "password": "Elena12345!"
+  }
+}
+
+tests {
+  test("la cuenta activada inicia sesion con su rol y correo verificado", function () {
+    expect(res.status).to.equal(200);
+    expect(res.body.user.roles).to.deep.equal(["EDITOR"]);
+    expect(res.body.user.email_verified).to.equal(true);
+  });
+}

@@ -1,0 +1,2353 @@
+openapi: 3.0.3
+
+info:
+  title: TurismoApp - Servicio de identidad
+  version: 2.1.0
+  description: |
+    API de cuentas, autenticacion, autorizacion y perfil personal de TurismoApp.
+
+    **Historial de versiones del contrato** (versionado semantico: un cambio incompatible
+    sube el primer numero; uno compatible, el segundo):
+
+    - **2.1.0** (29 nov 2026): sesiones por dispositivo (`GET /users/me/sessions`,
+      `DELETE /users/me/sessions/{id}` y `DELETE /users/me/sessions`). El `jti` del access
+      token es ahora el id de su sesion.
+    - **2.0.0** (17 nov 2026): el registro (`SignUpRequest`) exige `age_declaration` y
+      `accept_legal`; un cliente de la 1.x que no los envie recibe `400`. Se agrega el
+      registro de auditoria (`GET /admin/users/audit-log`) y la consulta interna de cuentas
+      para otros servicios; las respuestas llevan `X-Request-Id`.
+    - **1.0.0**: version inicial.
+
+    La ruta sigue siendo `/api/v1`: cambia solo si se retiran operaciones o campos de
+    respuesta que los clientes publicados usan.
+
+    **Como comunicarse con ella**
+
+    - Todas las peticiones y respuestas son JSON (`Content-Type: application/json`).
+    - Los endpoints protegidos llevan `Authorization: Bearer <access_token>`.
+    - El `access_token` dura 15 minutos; se renueva con `POST /auth/refresh` (el
+      `refresh_token` rota en cada uso: guarda siempre el nuevo).
+    - Los errores tienen siempre la forma `{ "error": { "code", "message" } }`. Usa
+      `code` (estable) para la logica del cliente; `message` es solo informativo.
+    - Las fechas son UTC en formato RFC 3339.
+    - Si se excede el limite de peticiones responde `429` con la cabecera `Retry-After`
+      (segundos de espera).
+    - Cada respuesta lleva `X-Request-Id`: citalo al reportar un problema, aparece en los
+      registros del servicio. Si la peticion trae uno valido (hasta 64 letras, digitos,
+      `-` o `_`) se conserva.
+    - El cuerpo de una peticion no puede pasar de 64 KiB: si `Content-Length` lo excede
+      responde `413 payload_too_large` sin leerlo (si llega sin longitud, `400 invalid_request`).
+    - Las contrasenas nuevas (registro, cambio y recuperacion) deben tener de 8 a 72 bytes y
+      no pueden ser de las mas comunes, un solo caracter repetido ni una secuencia
+      (`12345678`, `abcdefgh`): esas responden `400 invalid_input`.
+    - Los navegadores solo pueden llamar a la API desde los origenes permitidos por el
+      servidor (CORS): pide que agreguen el de tu frontend.
+
+    Guia completa con flujos y ejemplos: nota `Identidad_API` de la boveda de Obsidian.
+
+servers:
+  - url: http://localhost:50310
+    description: "Desarrollo local (puerto PORT del servicio; en el servidor, el dominio que publique nginx)"
+
+tags:
+  - name: Sistema
+  - name: Sesion
+    description: "Registro, inicio de sesion y renovacion de tokens"
+  - name: Correo
+    description: "Verificacion de correo y cambio de correo"
+  - name: Contrasena
+    description: "Recuperacion y cambio de contrasena"
+  - name: Perfil
+    description: "Datos del usuario autenticado"
+  - name: Roles
+    description: "Gestion de roles (ADMINISTRATOR; SUPPORT solo el rol PROPIETARY)"
+  - name: Solicitudes de rol
+    description: "El viajero pide ser propietario de negocio; el personal la aprueba o la rechaza"
+  - name: Administracion de cuentas
+    description: "Cuentas internas, busqueda y suspension (solo ADMINISTRATOR)"
+  - name: Propietarios
+    description: "Consulta de cuentas propietarias para vincular negocios (SUPPORT o ADMINISTRATOR)"
+  - name: Metricas
+    description: "Usuarios activos y residencia, solo cifras agregadas (ADMINISTRATOR)"
+  - name: Interno
+    description: "Consultas entre servicios; no se publican en internet"
+
+paths:
+  /health:
+    get:
+      tags: [Sistema]
+      summary: "Estado del servicio y de su base de datos"
+      security: []
+      responses:
+        "200":
+          description: "El servicio y la base de datos responden (cuerpo vacio)."
+        "503":
+          description: "La base de datos no responde."
+
+  /health/details:
+    get:
+      tags: [Sistema]
+      summary: "Estado detallado por componente (base de datos, Redis, avisos, SMTP)"
+      description: |
+        Sin autenticacion y exento del limite de peticiones; no se registra en el log.
+        Cada comprobacion tiene un timeout de 2 s y corren en paralelo. `/health` no cambia
+        (sigue siendo solo la base, para el HEALTHCHECK de Docker).
+
+        Componentes: `database` (critico), `redis` (no critico: los limites fallan abiertos),
+        `outbox` (hay avisos para contenido sin entregar tras 10 min; no critico) y `smtp`
+        (conexion TCP al servidor, sin enviar ni autenticar; solo si `SMTP_HOST` esta
+        configurado; no critico). No expone hosts ni mensajes de error.
+
+        `status`: `down` si falla un componente critico (503), `degraded` si falla solo uno
+        no critico (200), `ok` si todos responden (200).
+      security: []
+      responses:
+        "200":
+          description: "Estado `ok` o `degraded`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthDetails"
+        "503":
+          description: "Estado `down`: falla un componente critico."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthDetails"
+
+  /.well-known/jwks.json:
+    get:
+      tags: [Sistema]
+      summary: "Clave publica con la que se firman los access tokens (JWKS)"
+      description: |
+        Lo usan otros servicios para verificar los tokens sin compartir secretos. Es
+        cacheable (`Cache-Control: public, max-age=300`).
+      security: []
+      responses:
+        "200":
+          description: "Conjunto de claves publicas."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JWKS"
+
+  /api/v1/auth/signup:
+    post:
+      tags: [Sesion]
+      summary: "Registrar un viajero"
+      description: |
+        Crea la cuenta con el rol `TOURIST` y envia un correo de verificacion (el
+        registro no espera al correo). Si `country_code` es `MX`, `residence_state_code`
+        es obligatorio; en otro pais no debe enviarse.
+
+        `age_declaration` es obligatorio y no se verifica: queda registrado con su fecha
+        como constancia. `ADULT` declara 18 anos o mas; `MINOR` declara de 13 a 17 anos y
+        exige `guardian_consent: true` (consentimiento de madre, padre o tutor). Los menores
+        de 13 no pueden registrarse: el cliente no debe dejarlos continuar.
+
+        `accept_legal: true` es obligatorio: registra en la misma operacion la aceptacion
+        de la version vigente de los Terminos y del aviso de privacidad (COM-RN-59).
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SignUpRequest"
+      responses:
+        "201":
+          description: "Cuenta creada (`email_verified: false`)."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/User"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "409":
+          description: |
+            `email_already_exists` o `username_already_exists`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+
+  /api/v1/auth/login:
+    post:
+      tags: [Sesion]
+      summary: "Iniciar sesion"
+      description: |
+        No se bloquea por tener el correo sin verificar; usa `user.email_verified`.
+        Correo inexistente y contrasena incorrecta responden igual (`invalid_credentials`).
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LoginRequest"
+      responses:
+        "200":
+          description: "Sesion iniciada."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LoginResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          description: "`invalid_credentials`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          description: "`user_disabled`: cuenta suspendida o deshabilitada."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+
+  /api/v1/auth/refresh:
+    post:
+      tags: [Sesion]
+      summary: "Renovar el par de tokens"
+      description: |
+        El refresh token **rota**: el anterior queda invalido. Reutilizar uno ya usado
+        revoca todas las sesiones del usuario. No lances dos renovaciones en paralelo con
+        el mismo token.
+
+        Excepcion (margen de gracia, `REFRESH_TOKEN_REUSE_GRACE`, 60 s por defecto): si
+        el token se roto hace menos del margen, su sucesor aun no se ha usado y el
+        reintento llega **del mismo navegador (User-Agent) y la misma IP** que hicieron la
+        rotacion, se acepta y responde un par nuevo (el sucesor queda invalido). Cubre al
+        cliente que perdio la respuesta de la renovacion (recargo la pagina o se corto la
+        red). Si el sucesor ya se uso, se cerro con logout o el reintento llega desde otro
+        navegador u otra IP, cuenta como token robado: `401` y se revocan todas las
+        sesiones del usuario.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RefreshTokenRequest"
+      responses:
+        "200":
+          description: "Tokens nuevos."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TokenPair"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          description: "`invalid_refresh_token`: la sesion termino, hay que iniciar sesion de nuevo."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          description: "`user_disabled`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+
+  /api/v1/auth/logout:
+    post:
+      tags: [Sesion]
+      summary: "Cerrar la sesion (revoca el refresh token)"
+      description: "Es idempotente: tambien responde 204 si el token ya estaba revocado."
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RefreshTokenRequest"
+      responses:
+        "204":
+          description: "Sesion cerrada."
+        "400":
+          $ref: "#/components/responses/BadRequest"
+
+  /api/v1/auth/verify-email:
+    post:
+      tags: [Correo]
+      summary: "Confirmar el correo con el token del enlace"
+      description: |
+        El token es de un solo uso y caduca a los 30 minutos. No requiere sesion (el
+        enlace puede abrirse en otro dispositivo).
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TokenRequest"
+      responses:
+        "204":
+          description: "Correo verificado."
+        "400":
+          description: "`invalid_verification_token` (inexistente, usado o vencido), `invalid_input` o `invalid_request` (JSON mal formado o con campos desconocidos)."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+
+  /api/v1/auth/verify-email/resend:
+    post:
+      tags: [Correo]
+      summary: "Reenviar el correo de verificacion"
+      description: "Invalida el enlace anterior. Espera 60 s entre reenvios."
+      responses:
+        "202":
+          description: "Correo en camino."
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "409":
+          description: "`email_already_verified`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "429":
+          description: "`verification_email_recently_sent` o `too_many_requests`."
+          headers:
+            Retry-After:
+              description: "Segundos que faltan para poder reintentar."
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /api/v1/auth/forgot-password:
+    post:
+      tags: [Contrasena]
+      summary: "Solicitar el enlace para restablecer la contrasena"
+      description: |
+        Responde **202 siempre** (si el formato del correo es valido), exista o no la
+        cuenta, para no revelar que correos estan registrados. Muestra un mensaje neutro.
+        El enlace caduca a los 30 minutos y es de un solo uso.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ForgotPasswordRequest"
+      responses:
+        "202":
+          description: "Solicitud recibida."
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+
+  /api/v1/auth/reset-password:
+    post:
+      tags: [Contrasena]
+      summary: "Fijar una contrasena nueva con el token del enlace"
+      description: |
+        Cierra todas las sesiones del usuario, deja su correo verificado y le envia un
+        aviso. Una contrasena invalida **no** consume el token. Tambien lo usa una cuenta
+        interna invitada para crear su primera contrasena.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ResetPasswordRequest"
+      responses:
+        "204":
+          description: "Contrasena cambiada. Enviar al usuario a iniciar sesion."
+        "400":
+          description: "`invalid_password_reset_token`, `invalid_input` (contrasena fuera de 8-72 bytes) o `invalid_request` (JSON mal formado o con campos desconocidos)."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+
+  /api/v1/auth/change-password:
+    post:
+      tags: [Contrasena]
+      summary: "Cambiar la contrasena (sesion iniciada)"
+      description: |
+        Cierra las demas sesiones y devuelve **un par de tokens nuevo** para el
+        dispositivo actual: reemplaza los tokens guardados. Un `400` (no `401`) en
+        contrasena actual incorrecta evita que el cliente intente un refresh.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChangePasswordRequest"
+      responses:
+        "200":
+          description: "Contrasena cambiada."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TokenPair"
+        "400":
+          description: "`invalid_current_password` o `invalid_input` (invalida o igual a la actual)."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/UserDisabled"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+
+  /api/v1/auth/confirm-email-change:
+    post:
+      tags: [Correo]
+      summary: "Confirmar el correo nuevo con el token del enlace"
+      description: |
+        El correo de la cuenta cambia al confirmar y queda verificado. No requiere sesion.
+        El token es de un solo uso y caduca a los 30 minutos.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TokenRequest"
+      responses:
+        "204":
+          description: "Correo cambiado."
+        "400":
+          description: "`invalid_email_change_token`, `invalid_input` o `invalid_request` (JSON mal formado o con campos desconocidos)."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: "`email_already_exists`: otra cuenta tomo ese correo mientras tanto."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+
+  /api/v1/users/me:
+    get:
+      tags: [Perfil]
+      summary: "Usuario autenticado"
+      description: "Fuente de verdad de los roles actuales y de `email_verified`."
+      responses:
+        "200":
+          description: "Usuario."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/User"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/UserDisabled"
+    patch:
+      tags: [Perfil]
+      summary: "Editar el perfil propio (parcial)"
+      description: |
+        Solo se modifican los campos enviados. Un texto vacio borra el valor opcional y
+        `birth_year: 0` lo borra. Al salir de `MX` el estado se borra solo; al volver a
+        `MX` hay que enviar `residence_state_code`. El **correo** y la **contrasena** no se
+        cambian aqui (otros flujos con confirmacion); enviar campos desconocidos responde
+        `400 invalid_request`.
+
+        `age_declaration` solo avanza: sin declaracion a `ADULT` o `MINOR` (este ultimo con
+        `guardian_consent: true`), o de `MINOR` a `ADULT` al cumplir 18. De `ADULT` a
+        `MINOR` responde `400 invalid_input`. Cada cambio renueva la fecha de la declaracion.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateProfileRequest"
+      responses:
+        "200":
+          description: "Usuario actualizado."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/User"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/UserDisabled"
+        "409":
+          description: "`username_already_exists`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+    delete:
+      tags: [Perfil]
+      summary: "Dar de baja la cuenta propia"
+      description: |
+        **Irreversible.** Anonimiza los datos personales, libera el correo y el usuario,
+        cierra todas las sesiones, quita los roles y cancela cambios de correo pendientes.
+        Se conserva el id para el historial. Pide la contrasena actual.
+        Avisa al servicio de contenido para que retire la cuenta de los negocios en los
+        que sea propietaria (COM-RF-NEG-08; ver `CONTENT_URL`).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DeleteAccountRequest"
+      responses:
+        "204":
+          description: "Cuenta dada de baja."
+        "400":
+          description: "`invalid_current_password` o `invalid_request` (JSON mal formado o con campos desconocidos)."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "409":
+          description: "`last_administrator`: no se puede dar de baja al unico administrador activo."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+
+  /api/v1/users/me/consents:
+    get:
+      tags: [Perfil]
+      summary: "Situacion de los documentos legales de la cuenta"
+      description: |
+        Indica, para los Terminos y el aviso de privacidad, la version vigente, la ultima
+        aceptada y si falta aceptar la vigente. Tras el login, si `pending` es `true`, la
+        app debe mostrar los documentos y pedir la aceptacion (COM-RN-59).
+      responses:
+        "200":
+          description: "Situacion de cada documento."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConsentList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/UserDisabled"
+    post:
+      tags: [Perfil]
+      summary: "Aceptar la version vigente de los documentos legales"
+      description: |
+        Registra la aceptacion de la version vigente de los documentos indicados (sin
+        cuerpo o sin `types`: todos los pendientes). Se guarda como historial: aceptar
+        algo ya aceptado en su version vigente no agrega nada.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AcceptConsentsRequest"
+      responses:
+        "200":
+          description: "Situacion actualizada."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConsentList"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/UserDisabled"
+
+  /api/v1/users/me/sessions:
+    get:
+      tags: [Perfil]
+      summary: "Sesiones abiertas de la cuenta"
+      description: |
+        Cada dispositivo o navegador con sesion iniciada (COM-RF-IDE-12). `current` marca la
+        del access token de la peticion. `last_used_at` es el ultimo inicio de sesion o
+        renovacion de ese dispositivo. Un access token emitido antes de la version 2.1.0 no
+        identifica su sesion y ninguna sale como `current`.
+      responses:
+        "200":
+          description: "Sesiones abiertas, de la mas reciente a la mas antigua."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+    delete:
+      tags: [Perfil]
+      summary: "Cerrar todas las sesiones"
+      description: |
+        Cierra todas las sesiones de la cuenta; con `keep_current=true` conserva la de la
+        peticion. Las cerradas ya no renuevan: su proximo `refresh` responde
+        `401 invalid_refresh_token` (sin cerrar las demas). El access token que ya tengan
+        vale hasta que vence (15 minutos como maximo).
+      parameters:
+        - name: keep_current
+          in: query
+          required: false
+          schema: { type: boolean }
+      responses:
+        "200":
+          description: "Cuantas sesiones se cerraron."
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  closed: { type: integer, example: 2 }
+        "400":
+          description: "`invalid_input` (`keep_current` no booleano) o `current_session_unknown` (el access token no identifica su sesion; inicia sesion de nuevo)."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /api/v1/users/me/sessions/{id}:
+    delete:
+      tags: [Perfil]
+      summary: "Cerrar una sesion"
+      description: |
+        Cierra una sesion de la propia cuenta; cerrar la actual equivale a cerrar sesion en
+        ese dispositivo. Igual que al cerrar todas, ese dispositivo deja de renovar sin que
+        se cierren las demas.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "204":
+          description: "Sesion cerrada."
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          description: "`session_not_found`: no existe, ya se cerro o es de otra cuenta."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /api/v1/users/me/email-change:
+    post:
+      tags: [Correo]
+      summary: "Solicitar el cambio de correo"
+      description: |
+        `users.email` no cambia hasta confirmar. Se envia el enlace al correo **nuevo** y
+        un aviso al actual. Solo hay una solicitud pendiente: una nueva reemplaza a la
+        anterior (60 s de espera entre solicitudes).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EmailChangeRequest"
+      responses:
+        "202":
+          description: "Correo de confirmacion en camino."
+        "400":
+          description: "`invalid_current_password` o `invalid_input` (formato, o igual al actual)."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "409":
+          description: "`email_already_exists`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "429":
+          description: "`email_change_recently_requested` o `too_many_requests`."
+          headers:
+            Retry-After:
+              description: "Segundos que faltan para poder reintentar."
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+    get:
+      tags: [Correo]
+      summary: "Ver la solicitud de cambio de correo pendiente"
+      responses:
+        "200":
+          description: "Solicitud vigente."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PendingEmailChange"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          description: "`no_pending_email_change`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+    delete:
+      tags: [Correo]
+      summary: "Cancelar la solicitud de cambio de correo pendiente"
+      description: "Idempotente; deja inservible el enlace enviado."
+      responses:
+        "204":
+          description: "Cancelada (o no habia ninguna)."
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /api/v1/roles:
+    get:
+      tags: [Roles]
+      summary: "Listar los roles disponibles"
+      description: "Requiere el rol `ADMINISTRATOR` (`SUPPORT` recibe `403 forbidden`)."
+      responses:
+        "200":
+          description: "Roles."
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Role"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /api/v1/users/{id}/roles:
+    get:
+      tags: [Roles]
+      summary: "Roles de un usuario"
+      description: "Requiere el rol `ADMINISTRATOR` o `SUPPORT`."
+      parameters:
+        - $ref: "#/components/parameters/UserId"
+      responses:
+        "200":
+          description: "Roles del usuario."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserRoles"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "`user_not_found`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /api/v1/users/{id}/roles/{role}:
+    parameters:
+      - $ref: "#/components/parameters/UserId"
+      - name: role
+        in: path
+        required: true
+        description: "Nombre del rol (no distingue mayusculas)."
+        schema:
+          $ref: "#/components/schemas/RoleName"
+    put:
+      tags: [Roles]
+      summary: "Asignar un rol"
+      description: |
+        Idempotente. Requiere el rol `ADMINISTRATOR`; el rol `SUPPORT` solo puede asignar
+        `PROPIETARY` (con otro rol responde `403 forbidden`).
+      responses:
+        "204":
+          description: "Rol asignado."
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "`role_not_found` o `user_not_found`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+    delete:
+      tags: [Roles]
+      summary: "Revocar un rol"
+      description: |
+        Idempotente. No se puede quitar `ADMINISTRATOR` al ultimo administrador.
+        Requiere el rol `ADMINISTRATOR`; el rol `SUPPORT` solo puede retirar `PROPIETARY`
+        (con otro rol responde `403 forbidden`).
+        Al retirar `PROPIETARY` se avisa al servicio de contenido, que retira la cuenta de
+        sus negocios (COM-RF-NEG-08).
+      responses:
+        "204":
+          description: "Rol revocado."
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "`role_not_found` o `user_not_found`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: "`last_administrator`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /api/v1/users/me/role-requests:
+    post:
+      tags: [Solicitudes de rol]
+      summary: "Solicitar el rol de propietario"
+      description: |
+        El viajero (`TOURIST`) pide ser propietario de negocio. La solicitud queda
+        `PENDING` hasta que el soporte o un administrador la apruebe o la rechace; el
+        resultado se avisa por correo. El cuerpo es opcional. Limite: 5 solicitudes por
+        hora por usuario.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateRoleRequest"
+      responses:
+        "201":
+          description: "Solicitud creada."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RoleRequest"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: "`role_request_not_allowed` (la cuenta no es de viajero) o `user_disabled`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: "`role_request_pending` (ya hay una pendiente) o `role_already_assigned` (ya es propietario)."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+    get:
+      tags: [Solicitudes de rol]
+      summary: "Mis solicitudes de rol"
+      description: "La mas reciente primero (`[]` si no tiene ninguna)."
+      responses:
+        "200":
+          description: "Solicitudes del usuario."
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/RoleRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /api/v1/role-requests:
+    get:
+      tags: [Solicitudes de rol]
+      summary: "Listar las solicitudes de rol"
+      description: |
+        Requiere el rol `ADMINISTRATOR` o `SUPPORT`. Primero las pendientes (la mas
+        antigua arriba) y despues las resueltas (la mas reciente arriba).
+      parameters:
+        - name: status
+          in: query
+          schema:
+            $ref: "#/components/schemas/RoleRequestStatus"
+        - name: limit
+          in: query
+          description: "Por defecto 20, maximo 100. Los valores fuera de rango no se rechazan: un limit mayor a 100 se acota a 100 y uno menor o igual a 0 vuelve a 20; la respuesta trae el limit aplicado."
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+        - name: offset
+          in: query
+          description: "Un offset negativo no se rechaza: vuelve a 0."
+          schema:
+            type: integer
+            minimum: 0
+      responses:
+        "200":
+          description: "Pagina de solicitudes."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RoleRequestPage"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /api/v1/role-requests/{id}/approve:
+    parameters:
+      - $ref: "#/components/parameters/RoleRequestId"
+    post:
+      tags: [Solicitudes de rol]
+      summary: "Aprobar una solicitud de rol"
+      description: |
+        Requiere el rol `ADMINISTRATOR` o `SUPPORT`. Asigna el rol a la cuenta en la misma
+        operacion y avisa a la persona por correo. El rol llega a su token en el siguiente
+        login o refresh. El cuerpo es opcional.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ResolveRoleRequest"
+      responses:
+        "200":
+          description: "Solicitud aprobada."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StaffRoleRequest"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "`role_request_not_found`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: |
+            `role_request_already_resolved` (otra persona ya la resolvio) o
+            `target_user_not_active` (la cuenta esta suspendida, deshabilitada o dada de baja).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /api/v1/role-requests/{id}/reject:
+    parameters:
+      - $ref: "#/components/parameters/RoleRequestId"
+    post:
+      tags: [Solicitudes de rol]
+      summary: "Rechazar una solicitud de rol"
+      description: |
+        Requiere el rol `ADMINISTRATOR` o `SUPPORT`. El motivo (opcional) llega a la
+        persona por correo; puede volver a solicitar el rol.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ResolveRoleRequest"
+      responses:
+        "200":
+          description: "Solicitud rechazada."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StaffRoleRequest"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "`role_request_not_found`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: "`role_request_already_resolved`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /api/v1/admin/users:
+    post:
+      tags: [Administracion de cuentas]
+      summary: "Crear una cuenta interna por invitacion"
+      description: |
+        Crea la cuenta con **un solo rol interno**; no se define contrasena: la persona
+        recibe un correo con un enlace (72 h, un solo uso) a la pagina de restablecimiento
+        para elegirla, y su correo queda verificado. Hasta entonces no puede iniciar
+        sesion. Requiere el rol `ADMINISTRATOR`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateInternalAccountRequest"
+      responses:
+        "201":
+          description: |
+            Cuenta creada. Si `invitation_sent` es `false` el correo fallo: la cuenta
+            existe y se puede reenviar la invitacion.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreateInternalAccountResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          description: "`email_already_exists` o `username_already_exists`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+    get:
+      tags: [Administracion de cuentas]
+      summary: "Listar y buscar usuarios"
+      description: "Mas recientes primero. Requiere el rol `ADMINISTRATOR`."
+      parameters:
+        - name: q
+          in: query
+          description: "Busca en nombre, usuario y correo."
+          schema:
+            type: string
+        - name: role
+          in: query
+          description: "Un rol que no existe responde `400 invalid_input`."
+          schema:
+            $ref: "#/components/schemas/RoleName"
+        - name: status
+          in: query
+          description: "Un estado que no existe responde `400 invalid_input`."
+          schema:
+            $ref: "#/components/schemas/AccountStatus"
+        - name: limit
+          in: query
+          description: "Por defecto 20, maximo 100. Los valores fuera de rango no se rechazan: un limit mayor a 100 se acota a 100 y uno menor o igual a 0 vuelve a 20; la respuesta trae el limit aplicado."
+          schema:
+            type: integer
+            default: 20
+            minimum: 1
+            maximum: 100
+        - name: offset
+          in: query
+          description: "Un offset negativo no se rechaza: vuelve a 0."
+          schema:
+            type: integer
+            default: 0
+            minimum: 0
+      responses:
+        "200":
+          description: "Pagina de usuarios."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminUserPage"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /api/v1/admin/users/{id}/status:
+    patch:
+      tags: [Administracion de cuentas]
+      summary: "Suspender, deshabilitar o reactivar una cuenta"
+      description: |
+        No borra nada. Al desactivar se cierran sus sesiones y pierde de inmediato los
+        permisos por rol. Requiere el rol `ADMINISTRATOR`.
+      parameters:
+        - $ref: "#/components/parameters/UserId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SetStatusRequest"
+      responses:
+        "204":
+          description: "Estado cambiado."
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "`user_not_found`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: |
+            `cannot_change_own_status` (un administrador no puede desactivarse a si
+            mismo) o `last_administrator`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /api/v1/admin/users/{id}/invitation:
+    post:
+      tags: [Administracion de cuentas]
+      summary: "Reenviar la invitacion a una cuenta interna"
+      description: "Invalida el enlace anterior. Requiere el rol `ADMINISTRATOR`."
+      parameters:
+        - $ref: "#/components/parameters/UserId"
+      responses:
+        "202":
+          description: "Invitacion en camino."
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "`user_not_found`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: "`invitation_not_needed`: la cuenta ya definio su contrasena."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "429":
+          description: "`invitation_recently_sent` (espera 60 s)."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /api/v1/admin/users/audit-log:
+    get:
+      tags: [Administracion de cuentas]
+      summary: "Registro de auditoria de las acciones administrativas"
+      description: |
+        Quien hizo que, sobre que cuenta y cuando (COM-RNF-SEG-12), del mas reciente al
+        mas antiguo. Requiere el rol `ADMINISTRATOR`. Acciones: `role.assigned`,
+        `role.revoked`, `user.status_changed`, `account.invited`,
+        `account.invitation_resent`, `role_request.approved`, `role_request.rejected` y
+        `account.deleted`. Las acciones sobre el contenido estan en
+        `GET /api/v1/manage/audit-log` del servicio de contenido.
+      parameters:
+        - name: actor_id
+          in: query
+          description: "Quien hizo la accion."
+          schema:
+            type: string
+            format: uuid
+        - name: target_id
+          in: query
+          description: "Cuenta afectada."
+          schema:
+            type: string
+            format: uuid
+        - name: action
+          in: query
+          schema:
+            type: string
+            maxLength: 60
+        - name: from
+          in: query
+          description: "Desde (incluido), RFC 3339."
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          description: "Hasta (excluido), RFC 3339."
+          schema:
+            type: string
+            format: date-time
+        - name: limit
+          in: query
+          description: "Por defecto 20, maximo 100 (fuera de rango se acota)."
+          schema:
+            type: integer
+            default: 20
+        - name: offset
+          in: query
+          schema:
+            type: integer
+            default: 0
+      responses:
+        "200":
+          description: "Pagina del registro."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuditLogPage"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /api/v1/internal/users/{id}:
+    get:
+      tags: [Interno]
+      summary: "Estado y roles de una cuenta (solo otros servicios)"
+      description: |
+        COM-RF-IDE-19. La usa el servicio de contenido para no vincular a un negocio o a
+        una guia una cuenta inexistente, inactiva o sin el rol necesario. Solo esta en la
+        red interna de Docker (el nginx del servidor no la publica) y exige
+        `Authorization: Bearer <INTERNAL_API_TOKEN>`. Sin `INTERNAL_API_TOKEN` la ruta no
+        existe (404). No devuelve datos personales.
+      security:
+        - internalToken: []
+      parameters:
+        - $ref: "#/components/parameters/UserId"
+      responses:
+        "200":
+          description: "La cuenta existe (las dadas de baja cuentan como inexistentes)."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccountStatusInternal"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          description: "`invalid_service_token`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: "`user_not_found`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /api/v1/owners:
+    get:
+      tags: [Propietarios]
+      summary: "Buscar cuentas propietarias"
+      description: |
+        Lista las cuentas con el rol `PROPIETARY` (mas recientes primero), para saber a que
+        cuenta vincular un negocio al registrarlo. Requiere el rol `SUPPORT`,
+        `ADMINISTRATOR` o `EDITOR` (el editor elige la cuenta propietaria al registrar un negocio). Para asignar un negocio conviene filtrar `status=ACTIVE`.
+      parameters:
+        - name: q
+          in: query
+          description: "Busca en nombre, usuario y correo."
+          schema:
+            type: string
+        - name: status
+          in: query
+          schema:
+            $ref: "#/components/schemas/AccountStatus"
+        - name: limit
+          in: query
+          description: "Por defecto 20, maximo 100. Los valores fuera de rango no se rechazan: un limit mayor a 100 se acota a 100 y uno menor o igual a 0 vuelve a 20; la respuesta trae el limit aplicado."
+          schema:
+            type: integer
+            default: 20
+            minimum: 1
+            maximum: 100
+        - name: offset
+          in: query
+          description: "Un offset negativo no se rechaza: vuelve a 0."
+          schema:
+            type: integer
+            default: 0
+            minimum: 0
+      responses:
+        "200":
+          description: "Pagina de cuentas propietarias."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OwnerPage"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /api/v1/owners/{id}:
+    get:
+      tags: [Propietarios]
+      summary: "Consultar una cuenta propietaria"
+      description: |
+        Datos de la cuenta propietaria con ese id (por ejemplo, el `user_id` que el servicio
+        de contenido tiene vinculado a un negocio), para verificar su titularidad. Requiere
+        el rol `SUPPORT`, `ADMINISTRATOR` o `EDITOR`.
+      parameters:
+        - $ref: "#/components/parameters/UserId"
+      responses:
+        "200":
+          description: "Cuenta propietaria."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Owner"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "`owner_not_found`: la cuenta no existe o no tiene el rol `PROPIETARY`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /api/v1/admin/users/metrics:
+    get:
+      tags: [Metricas]
+      summary: "Usuarios activos, nuevos y registrados"
+      description: |
+        Cifras de usuarios de las aplicaciones (COM-RF-MET-01) en el periodo, comparadas con
+        el periodo anterior de igual duracion, y su serie. Solo cuentan viajeros y
+        propietarios: el personal interno no se incluye. Una cuenta es activa el dia en que
+        inicia sesion o renueva su token (uso con conexion). Los dias se cuentan en la hora
+        de Baja California Sur. Requiere el rol `ADMINISTRATOR`.
+      parameters:
+        - $ref: "#/components/parameters/MetricsFrom"
+        - $ref: "#/components/parameters/MetricsTo"
+        - name: granularity
+          in: query
+          description: "Tramo de la serie; las semanas empiezan en lunes."
+          schema:
+            type: string
+            enum: [day, week, month]
+            default: day
+      responses:
+        "200":
+          description: "Cifras del periodo."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserMetrics"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /api/v1/admin/users/metrics/residence:
+    get:
+      tags: [Metricas]
+      summary: "Usuarios por pais o estado de residencia"
+      description: |
+        Turismo interno (COM-RF-MET-02): numero de usuarios por pais de residencia o, para
+        los residentes de Mexico, por estado. No dice que consulto cada usuario. Los grupos
+        con menos de `min_group_size` usuarios (`METRICS_MIN_GROUP_SIZE`, 5 por defecto) no
+        se listan y se suman en `suppressed` (COM-RN-47). Todas las cifras (`total`, cada
+        grupo, `unknown` y `suppressed.count`) se redondean hacia abajo a multiplos de
+        `rounded_to` (igual a `min_group_size`), para que comparar dos periodos no aisle a una
+        persona. Requiere el rol `ADMINISTRATOR`.
+      parameters:
+        - name: metric
+          in: query
+          description: |
+            `active`: usaron las aplicaciones en el periodo; `new`: se registraron en el
+            periodo; `registered`: cuentas vigentes hoy (ignora el periodo).
+          schema:
+            type: string
+            enum: [active, new, registered]
+            default: active
+        - name: group_by
+          in: query
+          schema:
+            type: string
+            enum: [country, state]
+            default: country
+        - $ref: "#/components/parameters/MetricsFrom"
+        - $ref: "#/components/parameters/MetricsTo"
+      responses:
+        "200":
+          description: "Usuarios agrupados por residencia."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ResidenceMetrics"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+security:
+  - bearerAuth: []
+
+components:
+  securitySchemes:
+    internalToken:
+      type: http
+      scheme: bearer
+      description: "Valor de `INTERNAL_API_TOKEN`, compartido solo con los otros servicios."
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: |
+        `access_token` obtenido en login o refresh. JWT firmado con EdDSA; su payload trae
+        `sub` (id del usuario), `roles` y `email_verified`. Puedes decodificarlo para adaptar la interfaz,
+        pero la autorizacion la decide el servidor.
+
+  parameters:
+    MetricsFrom:
+      name: from
+      in: query
+      description: "Primer dia del periodo (AAAA-MM-DD). Por defecto, 29 dias antes de `to`."
+      schema:
+        type: string
+        format: date
+    MetricsTo:
+      name: to
+      in: query
+      description: "Ultimo dia del periodo, incluido. Por defecto, hoy. Maximo 366 dias."
+      schema:
+        type: string
+        format: date
+    UserId:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    RoleRequestId:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+
+  responses:
+    BadRequest:
+      description: |
+        `invalid_input` (el `message` indica el motivo, p. ej. "Invalid input: password
+        too short") o `invalid_request` (JSON mal formado o con campos desconocidos).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Unauthorized:
+      description: |
+        `missing_token` (falta el header Authorization) o `invalid_token` (token invalido
+        o vencido: renueva con `/auth/refresh`).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Forbidden:
+      description: "`forbidden`: el usuario no tiene el rol requerido (o el soporte intento gestionar un rol que no es PROPIETARY)."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    UserDisabled:
+      description: "`user_disabled`: cuenta suspendida o deshabilitada."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    TooManyRequests:
+      description: |
+        `too_many_requests`: se excedio el limite de peticiones. Espera los segundos de
+        `Retry-After`.
+      headers:
+        Retry-After:
+          description: "Segundos de espera."
+          schema:
+            type: integer
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+
+  schemas:
+    HealthDetails:
+      type: object
+      required: [service, status, checked_at, components]
+      properties:
+        service:
+          type: string
+          example: identidad
+        status:
+          type: string
+          enum: [ok, degraded, down]
+        checked_at:
+          type: string
+          format: date-time
+        components:
+          type: object
+          additionalProperties:
+            type: object
+            required: [status, latency_ms, critical]
+            properties:
+              status:
+                type: string
+                enum: [ok, down]
+              latency_ms:
+                type: integer
+              critical:
+                type: boolean
+    AuditLogEntry:
+      type: object
+      required: [id, actor_id, action, target_type, target_id, details, ip_address, created_at]
+      properties:
+        id:
+          type: integer
+        actor_id:
+          type: string
+          format: uuid
+          nullable: true
+        action:
+          type: string
+          example: role.revoked
+        target_type:
+          type: string
+          example: user
+        target_id:
+          type: string
+          format: uuid
+          nullable: true
+        details:
+          type: object
+          additionalProperties: true
+          example: { role: EDITOR }
+        ip_address:
+          type: string
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+    AuditLogPage:
+      type: object
+      required: [items, total, limit, offset]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/AuditLogEntry"
+        total:
+          type: integer
+        limit:
+          type: integer
+        offset:
+          type: integer
+    AccountStatusInternal:
+      type: object
+      required: [id, status, roles]
+      properties:
+        id:
+          type: string
+          format: uuid
+        status:
+          $ref: "#/components/schemas/AccountStatus"
+        roles:
+          type: array
+          items:
+            type: string
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              description: "Codigo estable para la logica del cliente."
+              example: invalid_credentials
+            message:
+              type: string
+              description: "Texto informativo en ingles (no mostrar tal cual al usuario)."
+              example: Invalid email or password
+
+    MetricsPeriod:
+      type: object
+      properties:
+        from:
+          type: string
+          format: date
+        to:
+          type: string
+          format: date
+        days:
+          type: integer
+
+    UserMetrics:
+      type: object
+      properties:
+        period:
+          $ref: "#/components/schemas/MetricsPeriod"
+        previous_period:
+          $ref: "#/components/schemas/MetricsPeriod"
+        granularity:
+          type: string
+        active:
+          description: "Cuentas distintas que usaron las aplicaciones en el periodo y en el anterior."
+          type: object
+          properties:
+            total: { type: integer }
+            previous: { type: integer }
+        new:
+          description: "Cuentas creadas en el periodo y en el anterior."
+          type: object
+          properties:
+            total: { type: integer }
+            previous: { type: integer }
+        registered:
+          type: integer
+          description: "Cuentas vigentes hoy."
+        series:
+          type: array
+          items:
+            type: object
+            properties:
+              date:
+                type: string
+                format: date
+                description: "Primer dia del tramo."
+              active: { type: integer }
+              new: { type: integer }
+
+    ResidenceMetrics:
+      type: object
+      properties:
+        metric:
+          type: string
+          enum: [active, new, registered]
+        group_by:
+          type: string
+          enum: [country, state]
+        period:
+          type: object
+          nullable: true
+          description: "Periodo consultado; null en la metrica registered."
+          properties:
+            from:
+              type: string
+              format: date
+            to:
+              type: string
+              format: date
+            days:
+              type: integer
+        min_group_size:
+          type: integer
+        rounded_to:
+          type: integer
+          description: "Multiplo al que se redondean hacia abajo todas las cifras (igual a `min_group_size`)."
+        total:
+          type: integer
+          description: "Todos los usuarios de la metrica, incluidos los ocultos y los sin residencia, redondeado hacia abajo a `rounded_to`."
+        groups:
+          type: array
+          items:
+            type: object
+            properties:
+              code:
+                type: string
+                description: "ISO 3166-1 alfa-2 (pais) o codigo del estado (MX-BCS)."
+                example: MX-BCS
+              name:
+                type: string
+                nullable: true
+                description: "Nombre del estado; null al agrupar por pais."
+              count:
+                type: integer
+        unknown:
+          type: integer
+          description: "Usuarios sin residencia registrada."
+        suppressed:
+          type: object
+          properties:
+            groups: { type: integer }
+            count: { type: integer }
+
+    RoleName:
+      type: string
+      enum: [ADMINISTRATOR, EDITOR, PUBLISHER, SUPPORT, CERTIFIER, PROPIETARY, TOURIST]
+
+    AccountStatus:
+      type: string
+      enum: [ACTIVE, SUSPENDED, DISABLED]
+
+    InternalRole:
+      type: string
+      description: "Roles de las cuentas internas (TOURIST es del autoregistro y PROPIETARY se obtiene por solicitud)."
+      enum: [ADMINISTRATOR, EDITOR, PUBLISHER, SUPPORT, CERTIFIER]
+
+    User:
+      type: object
+      required: [id, name, username, email, country_code, email_verified, roles, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+          example: Ana Perez
+        username:
+          type: string
+          example: ana_perez
+        email:
+          type: string
+          format: email
+        country_code:
+          type: string
+          nullable: true
+          description: "Codigo de pais de 2 letras (ISO). `null` en las cuentas internas que aun no lo indican."
+          example: MX
+        residence_state_code:
+          type: string
+          nullable: true
+          description: "Estado de residencia. Obligatorio si el pais es MX."
+          example: MX-BCS
+        preferred_language:
+          type: string
+          nullable: true
+          example: es-MX
+        birth_year:
+          type: integer
+          nullable: true
+          example: 1992
+        age_declaration:
+          anyOf:
+            - $ref: "#/components/schemas/AgeDeclaration"
+            - type: string
+              nullable: true
+              enum: [null]
+          description: "`null` en cuentas anteriores a la declaracion de edad y en cuentas internas que aun no la hacen."
+        email_verified:
+          type: boolean
+        roles:
+          type: array
+          items:
+            $ref: "#/components/schemas/RoleName"
+        created_at:
+          type: string
+          format: date-time
+
+    SignUpRequest:
+      type: object
+      required: [name, username, email, password, country_code, age_declaration, accept_legal]
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          maxLength: 150
+        username:
+          type: string
+          minLength: 3
+          maxLength: 100
+        email:
+          type: string
+          format: email
+          maxLength: 254
+        password:
+          type: string
+          description: "De 8 a 72 bytes; no puede ser una contrasena comun, un caracter repetido ni una secuencia."
+          minLength: 8
+          maxLength: 72
+        country_code:
+          type: string
+          minLength: 2
+          maxLength: 2
+        residence_state_code:
+          type: string
+          description: "Obligatorio si country_code es MX; no debe enviarse en otro pais."
+          example: MX-BCS
+        preferred_language:
+          type: string
+          example: es-MX
+        age_declaration:
+          $ref: "#/components/schemas/AgeDeclaration"
+        guardian_consent:
+          type: boolean
+          default: false
+          description: "Obligatorio en `true` si `age_declaration` es `MINOR`."
+        accept_legal:
+          type: boolean
+          description: |
+            Obligatorio en `true`: acepta la version vigente de los Terminos y Condiciones
+            y del aviso de privacidad. El servidor registra la version y la fecha
+            (COM-RN-59); el cliente no elige la version.
+
+    ConsentType:
+      type: string
+      enum: [TERMS, PRIVACY_NOTICE]
+      description: "`TERMS`: Terminos y Condiciones de Uso. `PRIVACY_NOTICE`: aviso de privacidad."
+
+    ConsentStatus:
+      type: object
+      required: [type, current_version, accepted_version, accepted_at, pending]
+      properties:
+        type:
+          $ref: "#/components/schemas/ConsentType"
+        current_version:
+          type: string
+          description: "Version vigente del documento."
+          example: "2026-11-17"
+        accepted_version:
+          type: string
+          nullable: true
+          description: "Ultima version que acepto la cuenta; `null` si nunca lo acepto."
+          example: "2026-11-17"
+        accepted_at:
+          type: string
+          format: date-time
+          nullable: true
+        pending:
+          type: boolean
+          description: "`true` si falta aceptar la version vigente."
+
+    Session:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        user_agent: { type: string, example: "Mozilla/5.0 (Android 14; Mobile)" }
+        ip_address: { type: string, example: "189.203.10.4" }
+        last_used_at: { type: string, format: date-time }
+        expires_at: { type: string, format: date-time }
+        current: { type: boolean }
+
+    SessionList:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Session"
+
+    ConsentList:
+      type: object
+      required: [items, pending]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/ConsentStatus"
+        pending:
+          type: boolean
+          description: "`true` si falta aceptar al menos un documento; la app debe pedirlo."
+
+    AcceptConsentsRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        types:
+          type: array
+          items:
+            $ref: "#/components/schemas/ConsentType"
+          description: "Documentos que se aceptan. Vacio u omitido: todos los pendientes."
+        accept_legal:
+          type: boolean
+          description: "`true` equivale a aceptar todos los pendientes. `false` se rechaza con 400 `invalid_input`."
+
+    AgeDeclaration:
+      type: string
+      enum: [ADULT, MINOR]
+      description: |
+        Lo que la persona declara sobre su edad (no se verifica). `ADULT`: 18 anos o mas.
+        `MINOR`: de 13 a 17 anos, con consentimiento de su madre, padre o tutor. No limita
+        los roles: un menor tambien puede ser propietario.
+
+    LoginRequest:
+      type: object
+      required: [email, password]
+      additionalProperties: false
+      properties:
+        email:
+          type: string
+          format: email
+        password:
+          type: string
+
+    RefreshTokenRequest:
+      type: object
+      required: [refresh_token]
+      additionalProperties: false
+      properties:
+        refresh_token:
+          type: string
+
+    TokenRequest:
+      type: object
+      required: [token]
+      additionalProperties: false
+      properties:
+        token:
+          type: string
+          description: "Valor del parametro `token` del enlace recibido por correo."
+
+    ForgotPasswordRequest:
+      type: object
+      required: [email]
+      additionalProperties: false
+      properties:
+        email:
+          type: string
+          format: email
+
+    ResetPasswordRequest:
+      type: object
+      required: [token, new_password]
+      additionalProperties: false
+      properties:
+        token:
+          type: string
+        new_password:
+          type: string
+          minLength: 8
+          maxLength: 72
+
+    ChangePasswordRequest:
+      type: object
+      required: [current_password, new_password]
+      additionalProperties: false
+      properties:
+        current_password:
+          type: string
+        new_password:
+          type: string
+          minLength: 8
+          maxLength: 72
+
+    EmailChangeRequest:
+      type: object
+      required: [new_email, current_password]
+      additionalProperties: false
+      properties:
+        new_email:
+          type: string
+          format: email
+        current_password:
+          type: string
+
+    PendingEmailChange:
+      type: object
+      required: [new_email, created_at, expires_at]
+      properties:
+        new_email:
+          type: string
+          format: email
+        created_at:
+          type: string
+          format: date-time
+        expires_at:
+          type: string
+          format: date-time
+
+    UpdateProfileRequest:
+      type: object
+      additionalProperties: false
+      description: "Todos los campos son opcionales; solo se modifican los enviados."
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 150
+        username:
+          type: string
+          minLength: 3
+          maxLength: 100
+        country_code:
+          type: string
+          minLength: 2
+          maxLength: 2
+        residence_state_code:
+          type: string
+          description: '"" lo borra. Obligatorio para MX; no valido en otro pais.'
+        preferred_language:
+          type: string
+          maxLength: 10
+          description: '"" lo borra.'
+        birth_year:
+          type: integer
+          description: "Entre 1900 y el ano actual. 0 lo borra."
+        age_declaration:
+          $ref: "#/components/schemas/AgeDeclaration"
+        guardian_consent:
+          type: boolean
+          default: false
+          description: "Obligatorio en `true` al declarar `MINOR`."
+
+    DeleteAccountRequest:
+      type: object
+      required: [current_password]
+      additionalProperties: false
+      properties:
+        current_password:
+          type: string
+
+    TokenPair:
+      type: object
+      required: [access_token, token_type, expires_at, refresh_token, refresh_expires_at]
+      properties:
+        access_token:
+          type: string
+          description: "JWT (EdDSA), 15 minutos."
+        token_type:
+          type: string
+          example: Bearer
+        expires_at:
+          type: string
+          format: date-time
+        refresh_token:
+          type: string
+          description: "Opaco, rota en cada uso (30 dias)."
+        refresh_expires_at:
+          type: string
+          format: date-time
+
+    LoginResponse:
+      allOf:
+        - $ref: "#/components/schemas/TokenPair"
+        - type: object
+          required: [user]
+          properties:
+            user:
+              $ref: "#/components/schemas/User"
+
+    Role:
+      type: object
+      required: [name, description]
+      properties:
+        name:
+          $ref: "#/components/schemas/RoleName"
+        description:
+          type: string
+
+    RoleRequestStatus:
+      type: string
+      description: "CANCELLED la pone el sistema si la cuenta se da de baja mientras esperaba."
+      enum: [PENDING, APPROVED, REJECTED, CANCELLED]
+
+    CreateRoleRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        role:
+          type: string
+          description: "Hoy solo PROPIETARY (valor por defecto; no distingue mayusculas)."
+          example: PROPIETARY
+        note:
+          type: string
+          maxLength: 500
+          description: "Texto libre, p. ej. el negocio que quiere registrar."
+          example: Hotel La Paz
+
+    ResolveRoleRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        reason:
+          type: string
+          maxLength: 500
+          description: "Motivo. Al rechazar, llega a la persona por correo."
+          example: Falta informacion del negocio
+
+    RoleRequest:
+      type: object
+      required: [id, role, note, status, created_at, resolved_at, resolution_reason]
+      properties:
+        id:
+          type: string
+          format: uuid
+        role:
+          type: string
+          example: PROPIETARY
+        note:
+          type: string
+          nullable: true
+        status:
+          $ref: "#/components/schemas/RoleRequestStatus"
+        created_at:
+          type: string
+          format: date-time
+        resolved_at:
+          type: string
+          format: date-time
+          nullable: true
+        resolution_reason:
+          type: string
+          nullable: true
+
+    StaffRoleRequest:
+      description: "La solicitud vista por el personal: incluye a quien la hizo y quien la resolvio."
+      allOf:
+        - $ref: "#/components/schemas/RoleRequest"
+        - type: object
+          required: [resolved_by, user]
+          properties:
+            resolved_by:
+              type: string
+              format: uuid
+              nullable: true
+            user:
+              type: object
+              required: [id, name, username, email, email_verified]
+              properties:
+                id:
+                  type: string
+                  format: uuid
+                name:
+                  type: string
+                username:
+                  type: string
+                email:
+                  type: string
+                  format: email
+                email_verified:
+                  type: boolean
+
+    RoleRequestPage:
+      type: object
+      required: [items, total, limit, offset]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/StaffRoleRequest"
+        total:
+          type: integer
+        limit:
+          type: integer
+        offset:
+          type: integer
+
+    UserRoles:
+      type: object
+      required: [user_id, roles]
+      properties:
+        user_id:
+          type: string
+          format: uuid
+        roles:
+          type: array
+          items:
+            $ref: "#/components/schemas/RoleName"
+
+    CreateInternalAccountRequest:
+      type: object
+      required: [name, username, email, role]
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+        username:
+          type: string
+        email:
+          type: string
+          format: email
+        role:
+          $ref: "#/components/schemas/InternalRole"
+        country_code:
+          type: string
+          minLength: 2
+          maxLength: 2
+          description: "Opcional, sin valor por defecto (queda null). Si es MX, residence_state_code es obligatorio."
+        residence_state_code:
+          type: string
+          description: "Opcional, sin valor por defecto (queda null). Solo valido con country_code MX."
+        preferred_language:
+          type: string
+
+    AdminUser:
+      type: object
+      required: [id, name, username, email, country_code, status, email_verified, roles, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        username:
+          type: string
+        email:
+          type: string
+          format: email
+        country_code:
+          type: string
+          nullable: true
+        status:
+          $ref: "#/components/schemas/AccountStatus"
+        email_verified:
+          type: boolean
+          description: "En una cuenta interna, `false` significa invitacion pendiente."
+        roles:
+          type: array
+          items:
+            $ref: "#/components/schemas/RoleName"
+        created_at:
+          type: string
+          format: date-time
+        last_login_at:
+          type: string
+          format: date-time
+          nullable: true
+
+    CreateInternalAccountResponse:
+      allOf:
+        - $ref: "#/components/schemas/AdminUser"
+        - type: object
+          required: [invitation_sent]
+          properties:
+            invitation_sent:
+              type: boolean
+
+    AdminUserPage:
+      type: object
+      required: [items, total, limit, offset]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/AdminUser"
+        total:
+          type: integer
+          description: "Total que cumple los filtros (para paginar)."
+        limit:
+          type: integer
+        offset:
+          type: integer
+
+    Owner:
+      type: object
+      description: "Cuenta propietaria vista por el personal."
+      required: [id, name, username, email, country_code, status, email_verified, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        username:
+          type: string
+        email:
+          type: string
+          format: email
+        country_code:
+          type: string
+          nullable: true
+        status:
+          $ref: "#/components/schemas/AccountStatus"
+        email_verified:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+
+    OwnerPage:
+      type: object
+      required: [items, total, limit, offset]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Owner"
+        total:
+          type: integer
+          description: "Total que cumple los filtros (para paginar)."
+        limit:
+          type: integer
+        offset:
+          type: integer
+
+    SetStatusRequest:
+      type: object
+      required: [status]
+      additionalProperties: false
+      properties:
+        status:
+          $ref: "#/components/schemas/AccountStatus"
+
+    JWKS:
+      type: object
+      required: [keys]
+      properties:
+        keys:
+          type: array
+          items:
+            type: object
+            required: [kty, crv, x, kid, use, alg]
+            properties:
+              kty:
+                type: string
+                example: OKP
+              crv:
+                type: string
+                example: Ed25519
+              x:
+                type: string
+                description: "Clave publica en base64url."
+              kid:
+                type: string
+                description: "Identificador de la clave (esta tambien en la cabecera del token)."
+              use:
+                type: string
+                example: sig
+              alg:
+                type: string
+                example: EdDSA

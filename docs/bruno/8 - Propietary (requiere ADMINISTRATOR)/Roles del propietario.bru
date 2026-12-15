@@ -1,0 +1,22 @@
+meta {
+  name: Personal - roles de la cuenta aprobada
+  type: http
+  seq: 8
+}
+
+get {
+  url: {{baseUrl}}/users/{{ownerUserId}}/roles
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{adminAccessToken}}
+}
+
+tests {
+  test("conserva TOURIST y suma PROPIETARY", function () {
+    expect(res.status).to.equal(200);
+    expect(res.body.roles).to.deep.equal(["PROPIETARY", "TOURIST"]);
+  });
+}

@@ -1,0 +1,29 @@
+meta {
+  name: Ver aceptaciones legales
+  type: http
+  seq: 7
+}
+
+get {
+  url: {{baseUrl}}/users/me/consents
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{accessToken}}
+}
+
+tests {
+  test("responde 200 con los documentos", function () {
+    expect(res.status).to.equal(200);
+    expect(res.body.items.map((i) => i.type)).to.have.members(["TERMS", "PRIVACY_NOTICE"]);
+    expect(res.body.pending).to.be.a("boolean");
+  });
+}
+
+docs {
+  Situacion de los Terminos y del aviso de privacidad: version vigente, ultima aceptada y
+  si falta aceptar la vigente (COM-RN-59). Si "pending" es true, la app debe mostrar los
+  documentos y llamar a "Aceptar documentos legales".
+}

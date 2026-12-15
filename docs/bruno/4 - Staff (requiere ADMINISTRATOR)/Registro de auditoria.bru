@@ -1,0 +1,37 @@
+meta {
+  name: Registro de auditoria
+  type: http
+  seq: 8
+}
+
+get {
+  url: {{baseUrl}}/admin/users/audit-log?limit=20
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{adminAccessToken}}
+}
+
+tests {
+  test("responde 200 con la pagina del registro", function () {
+    expect(res.status).to.equal(200);
+    expect(res.body.items).to.be.an("array");
+    expect(res.body.total).to.be.a("number");
+  });
+
+  test("cada entrada dice quien, que y cuando", function () {
+    for (const item of res.body.items) {
+      expect(item.action).to.be.a("string");
+      expect(item.created_at).to.be.a("string");
+      expect(item).to.have.property("actor_id");
+      expect(item).to.have.property("target_id");
+    }
+  });
+}
+
+docs {
+  Acciones sobre cuentas y roles (COM-RNF-SEG-12). Filtros opcionales: actor_id, target_id,
+  action (p. ej. role.revoked, user.status_changed), from y to (RFC 3339), limit, offset.
+}

@@ -1,0 +1,26 @@
+meta {
+  name: Cancelar cambio pendiente
+  type: http
+  seq: 4
+}
+
+delete {
+  url: {{baseUrl}}/users/me/email-change
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{accessToken}}
+}
+
+tests {
+  test("responde 204 (idempotente)", function () {
+    expect(res.status).to.equal(204);
+  });
+}
+
+docs {
+  Cancela la solicitud pendiente y deja inservible su enlace. Si no hay ninguna,
+  tambien responde 204.
+}

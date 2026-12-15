@@ -1,0 +1,36 @@
+meta {
+  name: Personal - aprobar la solicitud
+  type: http
+  seq: 6
+}
+
+post {
+  url: {{baseUrl}}/role-requests/{{roleRequestId}}/approve
+  body: json
+  auth: bearer
+}
+
+headers {
+  Content-Type: application/json
+}
+
+auth:bearer {
+  token: {{adminAccessToken}}
+}
+
+body:json {
+  {}
+}
+
+tests {
+  test("responde 200 con la solicitud aprobada", function () {
+    expect(res.status).to.equal(200);
+    expect(res.body.status).to.equal("APPROVED");
+    expect(res.body.resolved_by).to.be.a("string");
+    expect(res.body.resolved_at).to.be.a("string");
+  });
+}
+
+docs {
+  Asigna el rol PROPIETARY a la cuenta en la misma operacion y le avisa por correo.
+}

@@ -1,0 +1,10 @@
+Hola {{.Name}},
+
+Gracias por registrarte en TurismoApp. Confirma tu correo electrónico
+abriendo este enlace:
+
+{{.Link}}
+
+El enlace caduca en {{.ExpiresIn}}.
+
+Si no creaste esta cuenta, puedes ignorar este mensaje.

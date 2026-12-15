@@ -1,0 +1,33 @@
+meta {
+  name: Definir contrasena con la invitacion
+  type: http
+  seq: 2
+}
+
+post {
+  url: {{baseUrl}}/auth/reset-password
+  body: json
+  auth: none
+}
+
+headers {
+  Content-Type: application/json
+}
+
+body:json {
+  {
+    "token": "{{invitationToken}}",
+    "new_password": "Elena12345!"
+  }
+}
+
+tests {
+  test("responde 204", function () {
+    expect(res.status).to.equal(204);
+  });
+}
+
+docs {
+  Es el mismo endpoint de recuperacion de contrasena: la persona invitada lo usa
+  para crear su primera contrasena. Su correo queda verificado.
+}

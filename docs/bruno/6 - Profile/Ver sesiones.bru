@@ -1,0 +1,27 @@
+meta {
+  name: Ver sesiones
+  type: http
+  seq: 10
+}
+
+get {
+  url: {{baseUrl}}/users/me/sessions
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{accessToken}}
+}
+
+tests {
+  test("lista las sesiones y marca la actual", function () {
+    expect(res.status).to.equal(200);
+    expect(res.body.items.filter((s) => s.current).length).to.equal(1);
+  });
+}
+
+docs {
+  Sesiones abiertas de la cuenta (COM-RF-IDE-12, DEF-063-05-09). "current" es la del
+  access token; "last_used_at", el ultimo inicio de sesion o renovacion del dispositivo.
+}

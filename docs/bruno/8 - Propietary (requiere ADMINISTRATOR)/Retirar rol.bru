@@ -1,0 +1,25 @@
+meta {
+  name: Personal - retirar el rol de propietario
+  type: http
+  seq: 11
+}
+
+delete {
+  url: {{baseUrl}}/users/{{ownerUserId}}/roles/PROPIETARY
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{adminAccessToken}}
+}
+
+tests {
+  test("responde 204", function () {
+    expect(res.status).to.equal(204);
+  });
+}
+
+docs {
+  Tambien puede hacerlo un SUPPORT: es el unico rol que el soporte puede asignar o retirar.
+}

@@ -1,0 +1,43 @@
+meta {
+  name: Solicitar cambio de correo
+  type: http
+  seq: 1
+}
+
+post {
+  url: {{baseUrl}}/users/me/email-change
+  body: json
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{accessToken}}
+}
+
+headers {
+  Content-Type: application/json
+}
+
+body:json {
+  {
+    "new_email": "{{newEmail}}",
+    "current_password": "{{password}}"
+  }
+}
+
+script:pre-request {
+  // Correo nuevo unico en cada ejecucion.
+  bru.setVar("newEmail", `nuevo_${Date.now()}@example.com`);
+}
+
+tests {
+  test("responde 202", function () {
+    expect(res.status).to.equal(202);
+  });
+}
+
+docs {
+  Requiere sesion ({{accessToken}}) y {{password}} (los define Signup/Login).
+  users.email NO cambia hasta confirmar. Se envia un enlace al correo NUEVO y un
+  aviso al correo actual.
+}

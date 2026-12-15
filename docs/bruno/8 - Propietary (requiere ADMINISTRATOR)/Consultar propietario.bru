@@ -1,0 +1,28 @@
+meta {
+  name: Personal - consultar la cuenta propietaria
+  type: http
+  seq: 10
+}
+
+get {
+  url: {{baseUrl}}/owners/{{ownerUserId}}
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{adminAccessToken}}
+}
+
+tests {
+  test("responde 200 con la cuenta", function () {
+    expect(res.status).to.equal(200);
+    expect(res.body.id).to.equal(bru.getVar("ownerUserId"));
+    expect(res.body.email).to.be.a("string");
+  });
+}
+
+docs {
+  Para verificar la titularidad: el id es el user_id que el servicio de contenido tiene
+  vinculado al negocio. 404 owner_not_found si la cuenta no existe o no es PROPIETARY.
+}

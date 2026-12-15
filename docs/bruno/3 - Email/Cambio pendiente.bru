@@ -1,0 +1,23 @@
+meta {
+  name: Ver cambio pendiente
+  type: http
+  seq: 2
+}
+
+get {
+  url: {{baseUrl}}/users/me/email-change
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{accessToken}}
+}
+
+tests {
+  test("responde 200 con el correo pendiente", function () {
+    expect(res.status).to.equal(200);
+    expect(res.body.new_email).to.equal(bru.getVar("newEmail"));
+    expect(res.body.expires_at).to.be.a("string");
+  });
+}

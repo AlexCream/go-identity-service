@@ -1,0 +1,33 @@
+meta {
+  name: Personal - listar solicitudes pendientes
+  type: http
+  seq: 5
+}
+
+get {
+  url: {{baseUrl}}/role-requests?status=PENDING&limit=100
+  body: none
+  auth: bearer
+}
+
+auth:bearer {
+  token: {{adminAccessToken}}
+}
+
+tests {
+  test("la solicitud aparece con los datos de quien la hizo", function () {
+    expect(res.status).to.equal(200);
+  
+    const mine = res.body.items.find((item) => item.id === bru.getVar("roleRequestId"));
+  
+    expect(mine).to.be.an("object");
+    expect(mine.user.email).to.equal(bru.getVar("ownerEmail"));
+    expect(mine.user.id).to.equal(bru.getVar("ownerUserId"));
+    expect(mine.resolved_by).to.equal(null);
+  });
+}
+
+docs {
+  Requiere {{adminAccessToken}} (un ADMINISTRATOR; tambien sirve el token de un SUPPORT).
+  Sin el parametro status devuelve todas las solicitudes.
+}
